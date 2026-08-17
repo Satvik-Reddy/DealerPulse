@@ -835,7 +835,7 @@ def ai_chat(request):
     q_clean = query.strip()
     q_lower = q_clean.lower()
 
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    api_key = os.getenv("GROQ_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
 
     # -----------------------------------------------------------------------
     # QUERY ROUTER — decide which engine to use
@@ -876,23 +876,23 @@ def ai_chat(request):
                         "- Mention specific customers, branches, or models where relevant.\n"
                         "- Keep the answer concise and actionable.\n"
                     )
-                    url = (
-                        f"https://generativelanguage.googleapis.com/v1beta/"
-                        f"models/gemini-1.5-flash:generateContent?key={api_key}"
-                    )
-                    payload = _json.dumps(
-                        {"contents": [{"parts": [{"text": prompt}]}]}
-                    ).encode("utf-8")
+                    url = "https://api.groq.com/openai/v1/chat/completions"
+                    payload = _json.dumps({
+                        "model": "openai/gpt-oss-120b",
+                        "messages": [{"role": "user", "content": prompt}]
+                    }).encode("utf-8")
                     req = urllib.request.Request(
-                        url, data=payload, headers={"Content-Type": "application/json"}
+                        url, data=payload, headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {api_key}",
+                            "User-Agent": "DealerPulse/1.0"
+                        }
                     )
                     with urllib.request.urlopen(req, timeout=10) as resp:
                         result = _json.loads(resp.read().decode("utf-8"))
-                        candidates = result.get("candidates", [])
-                        if candidates and "content" in candidates[0]:
-                            parts = candidates[0]["content"].get("parts", [])
-                            if parts and "text" in parts[0]:
-                                ai_answer = parts[0]["text"].strip()
+                        choices = result.get("choices", [])
+                        if choices and "message" in choices[0]:
+                            ai_answer = choices[0]["message"].get("content", "").strip()
                 except Exception:
                     pass
 
@@ -1111,7 +1111,7 @@ Lead Aging Distribution:
 - 15+ days (Severely Cold): {aging_15_plus}
 """
 
-    # 3. Check for Gemini API Key and attempt LLM inference
+    
     ai_answer = None
     sources = [
         f"Dealership Database ({total_leads} leads across 5 branches)",
@@ -1137,22 +1137,33 @@ USER QUESTION:
 
 INSTRUCTIONS:
 - Directly address the question with precise metrics (percentages, unit numbers, rupee amounts, delays in days).
-- Use clear bullet points and bold highlights for key figures.
+- Use plain bullet points (starting with -) for key figures. Do NOT use any markdown formatting such as ** or * for bold or italic text.
 - If asked about a specific branch, provide that exact branch's metrics and root causes.
 - If asked about vehicle models, provide exact demand, delivery, and conversion stats.
 - Keep the response concise, authoritative, and actionable.
+- Do NOT use markdown bold (**text**) or italic (*text*) syntax anywhere in your response.
 """
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
-            payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
-            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+            url = "https://api.groq.com/openai/v1/chat/completions"
+            payload = json.dumps({
+                "model": "openai/gpt-oss-120b",
+                "messages": [{"role": "user", "content": prompt}]
+            }).encode("utf-8")
+            req = urllib.request.Request(url, data=payload, headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "DealerPulse/1.0"
+            })
             with urllib.request.urlopen(req, timeout=10) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
-                candidates = result.get("candidates", [])
-                if candidates and "content" in candidates[0]:
-                    parts = candidates[0]["content"].get("parts", [])
-                    if parts and "text" in parts[0]:
-                        ai_answer = parts[0]["text"].strip()
-        except Exception:
+                choices = result.get("choices", [])
+                if choices and "message" in choices[0]:
+                    ai_answer = choices[0]["message"].get("content", "").strip()
+        except urllib.error.HTTPError as e:
+            error_body = e.read().decode("utf-8", errors="ignore")
+            print(f"GROQ API ERROR {e.code}: {error_body}")
+            pass
+        except Exception as e:
+            print("GROQ API ERROR:", e)
             # Fall back seamlessly to smart analytical query engine
             pass
 
@@ -1503,6 +1514,11 @@ INSTRUCTIONS:
                 f"- **Delivery Health:** Average delivery delay is **{round(avg_delay, 1)} days**.\n\n"
                 f"Ask me about any specific branch (e.g. *Highway Toyota*), vehicle model (*Fortuner vs Innova Hycross*), top sales reps, or delivery bottlenecks."
             )
+
+    # Strip any residual markdown bold/italic markers so the frontend renders clean plain text
+    import re as _re
+    if ai_answer:
+        ai_answer = _re.sub(r'\*{1,2}([^*]+)\*{1,2}', r'\1', ai_answer)
 
     return Response({
         "query": query,

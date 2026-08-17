@@ -3,6 +3,55 @@
 import { useState } from "react";
 import { api, AiChatResponse } from "@/lib/api";
 
+/** Lightweight markdown renderer — handles **bold**, *italic*, bullet lists, numbered lists */
+function renderMarkdown(text: string) {
+  const lines = text.split("\n");
+  const elements: React.ReactNode[] = [];
+
+  const parseLine = (line: string, key: number): React.ReactNode => {
+    // Split on **bold** and *italic* tokens
+    const parts = line.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g);
+    return (
+      <span key={key}>
+        {parts.map((part, i) => {
+          if (part.startsWith("**") && part.endsWith("**"))
+            return <strong key={i}>{part.slice(2, -2)}</strong>;
+          if (part.startsWith("*") && part.endsWith("*"))
+            return <em key={i}>{part.slice(1, -1)}</em>;
+          return part;
+        })}
+      </span>
+    );
+  };
+
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      elements.push(<div key={idx} className="h-2" />);
+    } else if (/^\d+\.\s/.test(trimmed)) {
+      // Numbered list
+      elements.push(
+        <div key={idx} className="flex gap-2">
+          <span className="text-[#8C7355] font-bold shrink-0">{trimmed.match(/^(\d+\.)/)?.[1]}</span>
+          <span>{parseLine(trimmed.replace(/^\d+\.\s/, ""), idx)}</span>
+        </div>
+      );
+    } else if (trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
+      // Bullet list
+      elements.push(
+        <div key={idx} className="flex gap-2">
+          <span className="text-[#8C7355] shrink-0">•</span>
+          <span>{parseLine(trimmed.slice(2), idx)}</span>
+        </div>
+      );
+    } else {
+      elements.push(<p key={idx}>{parseLine(trimmed, idx)}</p>);
+    }
+  });
+
+  return elements;
+}
+
 const PRESET_QUERIES = [
   "Which branch is performing worst on delivery delays and why?",
   "Who are the top 3 sales reps across all branches?",
@@ -41,16 +90,13 @@ export default function AiRagAssistant() {
           </div>
           <div>
             <h3 className="font-serif text-lg font-bold text-[#1C1917]">
-              DealerPulse AI Executive Assistant
+              DealerPulse AI Assistant
             </h3>
             <p className="text-xs text-[#78716C]">
               Natural language querying across all dealership leads, deliveries & branch performance
             </p>
           </div>
         </div>
-        <span className="rounded-full border border-[#DDD6C7] bg-[#F5F2EB] px-3 py-1 text-xs font-semibold text-[#57534E]">
-          Powered by Gemini
-        </span>
       </div>
 
       {/* Preset Quick Actions */}
@@ -114,8 +160,8 @@ export default function AiRagAssistant() {
             <span className="text-[10px] text-[#A8A29E]">Executive Synthesis</span>
           </div>
 
-          <div className="mt-3.5 text-xs text-[#292524] leading-relaxed whitespace-pre-line space-y-2">
-            {response.answer}
+          <div className="mt-3.5 text-xs text-[#292524] leading-relaxed space-y-1.5">
+            {renderMarkdown(response.answer)}
           </div>
 
           {/* Sources and Suggestions */}
