@@ -8,7 +8,7 @@ from rest_framework import viewsets
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from .models import Branch, SalesRep, Lead, LeadStatusEvent, Target, Delivery
+from .models import Branch, SalesRep, Lead, LeadStatusEvent, Target, Delivery, NoteEmbedding
 from .serializers import (
     BranchSerializer, SalesRepSerializer, LeadSerializer,
     TargetSerializer, DeliverySerializer,
@@ -692,11 +692,137 @@ def anomalies(request):
     return Response({"anomalies": detected_anomalies})
 
 
+# ---------------------------------------------------------------------------
+# Hybrid RAG — Query Router + Vector Search
+# ---------------------------------------------------------------------------
+
+# Keyword sets that signal each engine.
+_ANALYTICAL_KEYWORDS = {
+    "count", "how many", "total", "revenue", "best", "worst", "top", "bottom",
+    "conversion", "rate", "average", "avg", "delay", "which branch", "compare",
+    "ranking", "leaderboard", "performance", "summary", "summarize", "overview",
+    "kpi", "target", "pacing", "funnel", "pipeline", "leads", "delivered",
+    "lost", "rep", "consultant", "branch", "model", "vehicle",
+}
+
+_SEMANTIC_KEYWORDS = {
+    "what did customers say", "what are customers saying", "what are people saying",
+    "why do customers", "customer sentiment", "complaints about", "feedback on",
+    "customer concerns", "common objections", "what do customers mention",
+    "feel about", "reaction to", "customer experience", "customers mention",
+    "customers feel", "customers think", "customers said", "note", "notes",
+    "conversation", "objection", "concern", "issue raised",
+}
+
+
+def classify_query(query: str) -> str:
+    """
+    Route a user query to the appropriate RAG engine.
+
+    Returns:
+        "semantic"    — vector search over LeadStatusEvent notes
+        "analytical"  — SQL aggregation engine (default / fallback)
+    """
+    q = query.lower()
+    # Semantic signals are checked first (more specific).
+    if any(kw in q for kw in _SEMANTIC_KEYWORDS):
+        # Only actually use semantic if embeddings exist in the DB.
+        if NoteEmbedding.objects.exists():
+            return "semantic"
+    # Default to analytical for everything else.
+    return "analytical"
+
+
+def _cosine_similarity(a: list, b: list) -> float:
+    """Pure-Python cosine similarity between two float vectors."""
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = math.sqrt(sum(x * x for x in a))
+    norm_b = math.sqrt(sum(x * x for x in b))
+    if norm_a == 0 or norm_b == 0:
+        return 0.0
+    return dot / (norm_a * norm_b)
+
+
+def vector_search(query: str, api_key: str, top_k: int = 12) -> list:
+    """
+    Semantic search over NoteEmbedding table.
+
+    Steps:
+        1. Embed the query with Gemini text-embedding-004.
+        2. Load all stored note embeddings from the DB.
+        3. Rank by cosine similarity.
+        4. Return top-K results with lead context.
+
+    Returns [] if embedding fails or no embeddings exist.
+    """
+    import json
+    import urllib.request
+
+    # 1. Embed the query
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"text-embedding-004:embedContent?key={api_key}"
+    )
+    payload = json.dumps(
+        {"model": "models/text-embedding-004", "content": {"parts": [{"text": query}]}}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=payload, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            query_vec = data["embedding"]["values"]
+    except Exception:
+        return []  # embedding failed — caller will fall back to analytical
+
+    # 2. Load stored embeddings (fetches all rows; acceptable for ~2 k notes)
+    rows = NoteEmbedding.objects.select_related(
+        "lead", "lead__branch", "lead__rep"
+    ).values(
+        "note_text",
+        "embedding",
+        "lead__customer_name",
+        "lead__model_interested",
+        "lead__current_status",
+        "lead__branch__name",
+        "lead__rep__name",
+    )
+
+    # 3. Score
+    scored = []
+    for row in rows:
+        sim = _cosine_similarity(query_vec, row["embedding"])
+        scored.append((sim, row))
+
+    # 4. Return top-K
+    scored.sort(key=lambda x: x[0], reverse=True)
+    results = []
+    for sim, row in scored[:top_k]:
+        results.append({
+            "score": round(sim, 4),
+            "note": row["note_text"],
+            "customer": row["lead__customer_name"] or "Unknown",
+            "model": row["lead__model_interested"] or "N/A",
+            "status": row["lead__current_status"],
+            "branch": row["lead__branch__name"],
+            "rep": row["lead__rep__name"] or "Unassigned",
+        })
+    return results
+
+
 @api_view(["POST", "GET"])
 def ai_chat(request):
     """
-    RAG AI Data Assistant Endpoint.
-    Indexes dealership dataset context and answers user queries using Gemini API or deep analytical query engine.
+    Hybrid RAG AI Data Assistant Endpoint.
+
+    Query routing:
+      - classify_query() decides the engine based on intent keywords.
+      - "analytical" → SQL aggregation engine (existing, always available).
+      - "semantic"   → vector_search() over NoteEmbedding table
+                       (requires GEMINI_API_KEY + build_embeddings to have run).
+      - Both paths send their context to Gemini LLM if an API key is present,
+        or fall through to the deterministic fallback engine.
     """
     import urllib.request
     import json
@@ -709,10 +835,105 @@ def ai_chat(request):
     q_clean = query.strip()
     q_lower = q_clean.lower()
 
+    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+    # -----------------------------------------------------------------------
+    # QUERY ROUTER — decide which engine to use
+    # -----------------------------------------------------------------------
+    engine = classify_query(q_clean)
+
+    if engine == "semantic":
+        # -------------------------------------------------------------------
+        # SEMANTIC PATH — vector search over LeadStatusEvent notes
+        # -------------------------------------------------------------------
+        results = vector_search(q_clean, api_key) if api_key else []
+
+        if results:
+            # Build context block from retrieved notes
+            note_lines = []
+            for r in results:
+                note_lines.append(
+                    f"- [{r['branch']} | {r['customer']} | {r['model']} | "
+                    f"{r['status']}] \"{r['note']}\" (rep: {r['rep']}, score: {r['score']})"
+                )
+            semantic_context = (
+                f"Top {len(results)} semantically relevant customer notes for: \"{q_clean}\"\n\n"
+                + "\n".join(note_lines)
+            )
+
+            # Try Gemini LLM with the note context
+            ai_answer = None
+            if api_key:
+                try:
+                    import json as _json
+                    prompt = (
+                        "You are the DealerPulse AI Executive Assistant. "
+                        "Use the customer conversation notes below to answer the question.\n\n"
+                        f"RETRIEVED NOTES:\n{semantic_context}\n\n"
+                        f"QUESTION: {q_clean}\n\n"
+                        "INSTRUCTIONS:\n"
+                        "- Synthesise patterns across all notes.\n"
+                        "- Mention specific customers, branches, or models where relevant.\n"
+                        "- Keep the answer concise and actionable.\n"
+                    )
+                    url = (
+                        f"https://generativelanguage.googleapis.com/v1beta/"
+                        f"models/gemini-1.5-flash:generateContent?key={api_key}"
+                    )
+                    payload = _json.dumps(
+                        {"contents": [{"parts": [{"text": prompt}]}]}
+                    ).encode("utf-8")
+                    req = urllib.request.Request(
+                        url, data=payload, headers={"Content-Type": "application/json"}
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        result = _json.loads(resp.read().decode("utf-8"))
+                        candidates = result.get("candidates", [])
+                        if candidates and "content" in candidates[0]:
+                            parts = candidates[0]["content"].get("parts", [])
+                            if parts and "text" in parts[0]:
+                                ai_answer = parts[0]["text"].strip()
+                except Exception:
+                    pass
+
+            if not ai_answer:
+                # Deterministic fallback: summarise the retrieved notes directly
+                ai_answer = (
+                    f"**Semantic Search Results for: \"{q_clean}\"**\n\n"
+                    f"Found {len(results)} relevant customer notes:\n\n"
+                    + "\n".join(
+                        f"- **{r['customer']}** ({r['branch']}, {r['model']}): \"{r['note']}\""
+                        for r in results
+                    )
+                )
+
+            return Response({
+                "query": q_clean,
+                "engine": "semantic",
+                "answer": ai_answer,
+                "sources": [
+                    f"NoteEmbedding table ({NoteEmbedding.objects.count()} embedded notes)",
+                    "Gemini text-embedding-004 (vector similarity search)",
+                ],
+                "suggested_actions": [
+                    "Explore the Lead Aging Matrix for follow-up timing",
+                    "Filter by branch to see notes from a specific location",
+                    "Ask a follow-up about specific customer patterns found above",
+                ],
+            })
+
+        # If vector_search returned nothing (e.g. no embeddings yet), fall through
+        # to the analytical engine below so the user always gets an answer.
+
+    # -----------------------------------------------------------------------
+    # ANALYTICAL PATH — SQL aggregation engine (existing, always available)
+    # -----------------------------------------------------------------------
+
     # 1. Gather Group-wide & Entity-level Aggregates
     total_leads = Lead.objects.count()
     delivered = Lead.objects.filter(current_status="delivered").count()
     lost = Lead.objects.filter(current_status="lost").count()
+
     in_prog = total_leads - delivered - lost
     conv_rate = round((delivered / total_leads) * 100, 1) if total_leads else 0
     total_rev = float(Delivery.objects.aggregate(total=Sum("revenue"))["total"] or 0)
@@ -891,7 +1112,6 @@ Lead Aging Distribution:
 """
 
     # 3. Check for Gemini API Key and attempt LLM inference
-    api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     ai_answer = None
     sources = [
         f"Dealership Database ({total_leads} leads across 5 branches)",

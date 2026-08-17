@@ -106,3 +106,30 @@ class Delivery(models.Model):
 
     def __str__(self):
         return f"Delivery for {self.lead.external_id}"
+
+
+class NoteEmbedding(models.Model):
+    """
+    Stores a Gemini text-embedding-004 vector for a single LeadStatusEvent note.
+
+    Populated by: python manage.py build_embeddings
+    Used by:      vector_search() in views.py (Hybrid RAG engine)
+
+    When no GEMINI_API_KEY is present this table stays empty and the system
+    transparently falls back to the analytical SQL engine for all queries.
+    """
+    event = models.OneToOneField(
+        LeadStatusEvent, on_delete=models.CASCADE, related_name="embedding"
+    )
+    lead = models.ForeignKey(
+        Lead, on_delete=models.CASCADE, related_name="note_embeddings"
+    )
+    note_text = models.TextField()   # denormalised for fast context retrieval
+    embedding = models.JSONField()   # list[float] — 768-dim from text-embedding-004
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["lead"])]
+
+    def __str__(self):
+        return f"Embedding for event {self.event_id} (lead {self.lead.external_id})"
