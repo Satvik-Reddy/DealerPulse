@@ -1,103 +1,105 @@
 # DealerPulse
 
-Real-time dealership performance dashboard. Django + DRF + PostgreSQL backend,
-Next.js (App Router) + TypeScript + Tailwind + Recharts frontend.
+DealerPulse is a real-time executive intelligence dashboard and AI assistant designed for automotive dealership networks to monitor lead conversions, delivery delays, and sales consultant performance. It features a Next.js frontend with modern luxury aesthetics and a Django backend powered by a Groq LLM-driven generative analytics engine.
 
-```
-dealerpulse/
-├── backend/     Django API (branches, reps, leads, targets, deliveries, insights)
-└── frontend/    Next.js dashboard (overview → branch → rep drill-down)
-```
+## 🌟 Key Features
 
-## What's already wired up
+- **Executive KPI Dashboard**: Real-time monitoring of lead volumes, delivery delays, conversion rates, and revenue across all active dealership branches.
+- **Automated Anomaly Detection**: Proactively flags operational bottlenecks such as delivery delay spikes by specific vehicle models and unusual lost lead patterns.
+- **Lead Aging Matrix**: Tracks pipeline health by categorizing leads into actionable buckets (0-3 days, 4-7 days, 8-14 days, and severely cold 15+ days).
+- **Floating AI Assistant (RAG)**: A deeply integrated generative AI chat assistant powered by Groq and Gemini. It can instantly answer complex queries about sales reps, branch performance, vehicle demand, and summarize semantic customer feedback notes.
+- **Consultant Leaderboards**: Tracks and ranks individual sales representatives by conversion yield and delivery volume.
 
-- **Data model** for branches, sales reps, leads (with full status-history
-  events), monthly targets, and deliveries.
-- **Import command** (`import_data`) to load `dealership_data.json` into Postgres.
-- **API**: `/api/overview/`, `/api/insights/`, `/api/branches/<id>/detail/`,
-  `/api/reps/<id>/detail/`, plus standard REST endpoints for each model.
-- **Frontend**: an overview page (KPIs, funnel chart, branch table, insight
-  feed, time-range filter) that drills into branch and rep detail pages.
-- **Insights engine** (rule-based, in `core/views.py::insights`): flags leads
-  with no status update in 7+ days, and branches pacing more than 20% behind
-  their monthly unit target.
+## 🛠 Tech Stack
 
-This is a *starting point*, not the finished submission — the assignment
-explicitly rewards product judgment (which metrics matter, what story the
-dashboard tells), so treat the insights logic, chart choices, and page
-layouts as things to rework, not just fill in.
+**Frontend**
+- Next.js (App Router)
+- React & TypeScript
+- Tailwind CSS (with luxury styling configuration)
+- Recharts for data visualization
 
-## 1. Backend setup
+**Backend**
+- Python / Django 5.0
+- Django REST Framework (DRF)
+- Groq API (Llama 3) for high-speed generative text completions
+- SQLite / PostgreSQL
+
+## 🚀 Getting Started
+
+### Prerequisites
+- Node.js (v18+)
+- Python (3.10+)
+
+### 1. Backend Setup (Django)
+
+Open a terminal and navigate to the `backend` directory:
 
 ```bash
 cd backend
-python -m venv venv && source venv/bin/activate   # or .\venv\Scripts\activate on Windows
+python -m venv venv
+source venv/bin/activate  # On Windows use: venv\Scripts\activate
 pip install -r requirements.txt
-
-cp .env.example .env
-# Either run the docker-compose Postgres below, or point DATABASE_URL at your own.
-
-# from the repo root:
-docker compose up -d db
-
-python manage.py migrate
-python manage.py createsuperuser   # optional, for /admin/
 ```
 
-### Importing the real dataset
+Create a `.env` file in the `backend` directory with your API keys and configuration:
+```env
+DJANGO_SECRET_KEY=your-dev-secret-key-change-me
+DJANGO_DEBUG=True
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+CORS_ALLOWED_ORIGINS=http://localhost:3000
+DATABASE_URL=postgres://user:password@hostname:5432/dbname  # Optional: defaults to SQLite if omitted
+GROQ_API_KEY=gsk_your_groq_api_key_here
+GEMINI_API_KEY=AIzaSy_your_gemini_api_key_here
+```
 
-The import command was written from the *shape described in the assignment
-brief*, not the actual `dealership_data.json` — open the file, compare its
-top-level keys and field names against the docstring at the top of
-`core/management/commands/import_data.py`, and adjust the `_get(...)` key
-lists if anything doesn't match (this is usually a 10-minute pass).
-
+Run database migrations, load the initial seed data, and generate AI embeddings:
 ```bash
-python manage.py import_data /path/to/dealership_data.json
+python manage.py migrate
+python manage.py import_data core/data/dealership_data.json
+python manage.py build_embeddings
+```
+
+Start the backend server:
+```bash
 python manage.py runserver
 ```
 
-API now live at `http://localhost:8000/api/overview/`.
+### 2. Frontend Setup (Next.js)
 
-## 2. Frontend setup
+Open a **new** terminal window and navigate to the `frontend` directory:
 
 ```bash
 cd frontend
 npm install
-cp .env.local.example .env.local   # NEXT_PUBLIC_API_BASE_URL=http://localhost:8000/api
+```
+
+Start the frontend development server:
+```bash
 npm run dev
 ```
 
-Dashboard live at `http://localhost:3000`.
+The application will now be running at [http://localhost:3000](http://localhost:3000).
 
-## 3. Deploying
+## 📁 Project Structure
 
-The brief asks for a Vercel deployment. Vercel is a great fit for the
-**Next.js frontend** but doesn't run a persistent Django/Postgres process,
-so the common pattern (and what's assumed here) is:
+```
+dealerpulse-starter/
+├── backend/
+│   ├── core/                  # Django app containing models, views, and data scripts
+│   ├── dealerpulse/           # Django project configuration (settings, urls)
+│   ├── db.sqlite3             # Local database
+│   └── requirements.txt       # Python dependencies
+└── frontend/
+    ├── app/                   # Next.js pages and layouts
+    ├── components/            # React UI components (Dashboard, AI Assistant, etc.)
+    ├── lib/                   # API utilities and helpers
+    └── tailwind.config.ts     # Styling configuration
+```
 
-- **Frontend → Vercel.** Import `frontend/` as the project root, set
-  `NEXT_PUBLIC_API_BASE_URL` to your deployed API URL.
-- **Backend + Postgres → Render / Railway / Fly.io.** All three have a
-  one-click "Deploy from Dockerfile" flow that picks up `backend/Dockerfile`
-  and provision a Postgres instance you can point `DATABASE_URL` at. Set
-  `DJANGO_ALLOWED_HOSTS` and `CORS_ALLOWED_ORIGINS` to your Vercel domain.
+## 🔌 Core API Endpoints
 
-Mention this split explicitly in your `DECISIONS.md` — it's a legitimate
-architecture call, not a corner cut, but it's worth naming so the reviewer
-doesn't wonder why there's a second deployment target.
-
-If you'd rather keep everything inside Vercel's ecosystem, the alternative
-is to drop Django and reimplement the API as Next.js Route Handlers reading
-from Vercel Postgres — a bigger rewrite, listed below as an option, not
-scaffolded here since you asked specifically for Django.
-
-## 4. Suggested next steps
-
-- Swap the rule-based insights for something that also looks at trend, not
-  just current snapshot (e.g. a branch whose stale-lead count is *rising*).
-- Add a forecast (simple linear pace projection is enough) to the branch
-  detail page.
-- Empty/loading states are minimal right now — the assignment scores UX
-  polish, so budget real time here.
-- `DECISIONS.md` in the repo root is a stub — fill it in as you make calls.
+- `GET /api/overview/` - High-level KPIs and funnel metrics.
+- `GET /api/branches/` - Dealership branch list and performance summaries.
+- `GET /api/anomalies/` - System-generated operational anomaly alerts.
+- `GET /api/lead-aging/` - Pipeline health buckets and cold lead watchlists.
+- `POST /api/ai-chat/` - Hybrid RAG endpoint routing between semantic vector search and deterministic analytical queries.
