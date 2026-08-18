@@ -1,4 +1,4 @@
-# DECISIONS.md
+
 
 ## What I built and why
 
@@ -22,7 +22,7 @@ Beyond the four required pieces (overview, drill down, actionable insight, time 
 ## What I'd build next
 
 - **Forecasting** — pace based projection of whether each branch hits its monthly target, next to actual vs target. Cut for time in favor of alerts/anomalies, which are actionable today rather than predictive.
-- **Price-matching / financing partnerships tooling** — the data (below) makes a direct business case for this; next step is surfacing it as a recommended action, not just a stat.
+- **Price-matching / financing partnerships tooling** — the data makes a direct business case for this; next step is surfacing it as a recommended action, not just a stat.
 - **Export/sharing** — a "send this branch's weekly summary" button to close the loop from insight to action.
 - **Rep-level coaching view** — the schema already supports it (join dates, role, full status histories) and it's a natural extension a branch manager specifically would use.
 
